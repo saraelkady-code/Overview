@@ -1,8 +1,8 @@
 # Overview
 
-A local Windows PC monitoring dashboard built with Python's standard library,
-HTML, CSS, and vanilla JavaScript. No Python packages or frontend build tools
-are required.
+A Windows PC monitoring dashboard built with Python's standard library, HTML,
+CSS, and vanilla JavaScript. No Python packages or frontend build tools are
+required.
 
 ## Start
 
@@ -16,6 +16,33 @@ python app.py
 Overview opens in your browser. Keep the console window open while using it;
 press Ctrl+C or close the window to stop the server. It listens only on
 `127.0.0.1` using an automatically selected port.
+
+You can also double-click `index.html` in File Explorer to open the dashboard
+layout and use its navigation and settings. Live readings require running
+`app.py`.
+
+## View your PC's readings from GitHub Pages
+
+The GitHub Pages site hosts the dashboard interface. For privacy, each visitor
+must run the Python monitor on their own Windows PC; the site connects to that
+monitor at `127.0.0.1:8765`, and the readings are not sent to GitHub.
+
+To publish the page, set the repository's **Settings → Pages → Build and
+deployment** source to **GitHub Actions**. The workflow deploys updates from
+the `main` branch to:
+
+<https://saraelkady-code.github.io/Overview/>
+
+To view readings, a visitor needs Python 3.10+ on Windows, downloads and
+extracts this repository, then runs `app.py` and keeps its console window open.
+They open the Pages URL and select **Connect to this PC**. The browser may ask
+permission to access the local monitor. Current Chrome and Edge versions
+support this permission flow; browsers that block local-network requests cannot
+show live readings.
+
+The Python monitor listens only on the visitor's own loopback interface and
+allows browser requests from this project's GitHub Pages origin. If they stop
+the monitor, live readings stop.
 
 ## Measurements
 
@@ -37,7 +64,7 @@ press Ctrl+C or close the window to stop the server. It listens only on
 - Gaming mode rearranges and highlights existing metrics; it does not change
   Windows priorities or performance settings.
 
-The interface polls the local server every two seconds. GPU counters update
+The interface polls the local monitor every two seconds. GPU counters update
 approximately every five seconds and hardware/device inventory approximately
 every minute. When a Windows API or counter cannot provide a reading, the
 dashboard reports it as unavailable.

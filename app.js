@@ -3,8 +3,13 @@
 const $ = (id) => document.getElementById(id);
 const unavailable = "Unavailable";
 const samples = [];
+const openedFromFile = window.location.protocol === "file:";
+const isGitHubPages = window.location.origin === "https://saraelkady-code.github.io";
 let gaming = false;
 let fetching = false;
+let localMonitorConnected = false;
+let refreshTimer = null;
+let loopbackPermission = "prompt";
 
 function bytes(value, speed = false) {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return unavailable;
@@ -221,13 +226,25 @@ function render(data) {
   $("sidebar-status").textContent = data.updated ? "Monitoring live" : "Waiting for data";
 }
 
-async function refresh() {
+async function refresh(connecting = false) {
+  if (openedFromFile || (isGitHubPages && !connecting && !localMonitorConnected)) return;
   if (fetching) return;
   fetching = true;
   try {
-    const response = await fetch("/api/status", { cache: "no-store" });
+    const request = isGitHubPages
+      ? new Request("http://127.0.0.1:8765/api/status", {
+        cache: "no-store",
+        targetAddressSpace: "loopback"
+      })
+      : "/api/status";
+    const response = await fetch(request, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     render(await response.json());
+    if (isGitHubPages) {
+      localMonitorConnected = true;
+      $("github-monitor-notice").hidden = true;
+      if (refreshTimer === null) refreshTimer = setInterval(refresh, 2000);
+    }
     $("live-indicator").replaceChildren(document.createElement("i"), document.createTextNode(" LIVE MONITORING"));
     $("live-indicator").classList.remove("offline");
   } catch (error) {
@@ -247,9 +264,80 @@ async function refresh() {
     $("ram-total").textContent = "—";
     $("ram-bar").style.width = "0%";
     renderGraph(null);
+    if (isGitHubPages) {
+      localMonitorConnected = false;
+      $("github-monitor-notice").hidden = false;
+      $("github-monitor-message").textContent =
+        "Could not connect. Start app.py on this PC, then retry. Your browser may ask permission for this site to connect to your local monitor.";
+      $("connect-local-monitor").textContent = "Retry connection";
+      $("sidebar-status").textContent = "Start app.py on this PC";
+    }
   } finally {
     fetching = false;
   }
+}
+
+async function connectLocalMonitor() {
+  const message = $("github-monitor-message");
+  const button = $("connect-local-monitor");
+  button.disabled = true;
+  message.textContent = "Connecting to the monitor on this PC. Allow local network access if your browser asks.";
+  try {
+    if (loopbackPermission === "denied") {
+      message.textContent = "Local access is blocked for this site. Allow loopback network access in your browser's site settings, then retry.";
+      return;
+    }
+    await refresh(true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function checkLoopbackPermission() {
+  if (!navigator.permissions?.query) return;
+  try {
+    const permission = await navigator.permissions.query({ name: "loopback-network" });
+    loopbackPermission = permission.state;
+    permission.addEventListener("change", () => {
+      loopbackPermission = permission.state;
+      if (permission.state === "granted") refresh(true);
+      if (permission.state === "denied") {
+        $("github-monitor-message").textContent =
+          "Local access is blocked for this site. Allow loopback network access in your browser's site settings, then retry.";
+      }
+    });
+    if (permission.state === "granted") refresh(true);
+    if (permission.state === "denied") {
+      $("github-monitor-message").textContent =
+        "Local access is blocked for this site. Allow loopback network access in your browser's site settings, then retry.";
+    }
+  } catch (error) {
+    console.info("This browser does not expose loopback permission status; waiting for a connection click.", error);
+  }
+}
+
+function showFileModeNotice() {
+  if (!openedFromFile) return;
+  render({ cpu: null, gpu: null, memory: null, network: null, hardware: null, installed_memory: null, drives: [] });
+  $("local-file-notice").hidden = false;
+  $("refresh-label").textContent = "LOCAL FILE · NO AUTO-REFRESH";
+  $("performance-status").textContent = "NO LIVE DATA";
+  $("sidebar-status").textContent = "Open app.py for live data";
+  $("live-indicator").replaceChildren(document.createElement("i"), document.createTextNode(" LOCAL FILE · NO LIVE DATA"));
+  $("live-indicator").classList.add("offline");
+  $("network-status").replaceChildren(document.createElement("i"), document.createTextNode("LOCAL FILE"));
+  $("network-status").classList.add("offline");
+}
+
+function showGitHubPagesNotice() {
+  if (!isGitHubPages) return;
+  render({ cpu: null, gpu: null, memory: null, network: null, hardware: null, installed_memory: null, drives: [] });
+  $("github-monitor-notice").hidden = false;
+  $("sidebar-status").textContent = "Connect your local monitor";
+  $("live-indicator").replaceChildren(document.createElement("i"), document.createTextNode(" LOCAL MONITOR REQUIRED"));
+  $("live-indicator").classList.add("offline");
+  $("performance-status").textContent = "CONNECT TO YOUR PC";
+  $("refresh-label").textContent = "YOUR PC · LIVE READINGS";
 }
 
 function navigate() {
@@ -284,5 +372,13 @@ window.addEventListener("hashchange", navigate);
 $("date").textContent = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date()).toUpperCase();
 $("year").textContent = new Date().getFullYear();
 navigate();
-refresh();
-setInterval(refresh, 2000);
+if (isGitHubPages) {
+  $("connect-local-monitor").addEventListener("click", connectLocalMonitor);
+  showGitHubPagesNotice();
+  checkLoopbackPermission();
+} else if (openedFromFile) {
+  showFileModeNotice();
+} else {
+  refresh();
+  setInterval(refresh, 2000);
+}

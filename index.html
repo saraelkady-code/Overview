@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0d12">
   <title>Overview — Your system, in focus</title>
-  <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
 </head>
 <body>
   <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg">
@@ -47,13 +47,15 @@
       </header>
 
       <div class="page-content">
+        <div class="device-note hosted-monitor-note" id="github-monitor-notice" hidden role="status"><span>i</span><p id="github-monitor-message">To see readings from this PC, <a href="https://github.com/saraelkady-code/Overview/archive/refs/heads/main.zip">download the project</a>, run app.py on Windows with Python 3.10+, then connect here. Readings stay on your computer. Your browser may ask permission for this site to access its local monitor.</p><button id="connect-local-monitor" type="button">Connect to this PC</button></div>
+        <div class="device-note local-file-notice" id="local-file-notice" hidden role="status"><span>i</span><p>This dashboard is open as a local file. For live system readings, double-click <strong>app.py</strong> and use the browser page it opens.</p></div>
         <section class="page" id="page-overview">
           <div class="page-heading">
             <div><div class="eyebrow"><span class="eyebrow-line"></span> YOUR SYSTEM AT A GLANCE</div><h1>Overview<span class="heading-dot">.</span></h1><p>Everything that matters, all in one place.</p></div>
-            <div class="heading-actions"><span class="refresh-label"><span class="refresh-dot"></span> AUTO-REFRESH <strong>2 SEC</strong></span><button class="gaming-button" id="gaming-toggle" type="button" aria-pressed="false"><svg><use href="#i-bolt"/></svg><span>Gaming mode</span><span class="toggle"><span></span></span></button></div>
+            <div class="heading-actions"><span class="refresh-label" id="refresh-label"><span class="refresh-dot"></span> AUTO-REFRESH <strong>2 SEC</strong></span><button class="gaming-button" id="gaming-toggle" type="button" aria-pressed="false"><svg><use href="#i-bolt"/></svg><span>Gaming mode</span><span class="toggle"><span></span></span></button></div>
           </div>
 
-          <div class="section-heading"><div><span class="section-index">01</span><h2>Performance</h2><span class="section-subtitle">REAL-TIME SYSTEM ACTIVITY</span></div><span class="section-meta"><span class="tiny-dot"></span> LIVE DATA</span></div>
+          <div class="section-heading"><div><span class="section-index">01</span><h2>Performance</h2><span class="section-subtitle">REAL-TIME SYSTEM ACTIVITY</span></div><span class="section-meta" id="performance-status"><span class="tiny-dot"></span> LIVE DATA</span></div>
           <div class="performance-grid">
             <article class="card hero-card">
               <div class="card-top"><div><span class="card-kicker">PROCESSOR</span><h3>CPU usage</h3></div><span class="icon-box"><svg><use href="#i-chip"/></svg></span></div>

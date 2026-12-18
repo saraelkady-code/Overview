@@ -67,6 +67,50 @@ class ServerTests(unittest.TestCase):
     def test_rejects_unexpected_host(self):
         self.assertEqual(self.request("/api/status", {"Host": "example.com"})[0], 403)
 
+    def test_allows_github_pages_origin(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        try:
+            connection.request(
+                "GET", "/api/status", headers={"Origin": app.GITHUB_PAGES_ORIGIN}
+            )
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Access-Control-Allow-Origin"),
+                             app.GITHUB_PAGES_ORIGIN)
+            response.read()
+        finally:
+            connection.close()
+
+    def test_allows_local_dashboard_origin(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.assertEqual(self.request(
+            "/api/status", {"Origin": origin}
+        )[0], 200)
+
+    def test_handles_github_pages_preflight(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port)
+        try:
+            connection.request(
+                "OPTIONS", "/api/status",
+                headers={
+                    "Origin": app.GITHUB_PAGES_ORIGIN,
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            response = connection.getresponse()
+            self.assertEqual(response.status, 204)
+            self.assertEqual(response.getheader("Access-Control-Allow-Origin"),
+                             app.GITHUB_PAGES_ORIGIN)
+            self.assertIn("GET", response.getheader("Access-Control-Allow-Methods"))
+            response.read()
+        finally:
+            connection.close()
+
+    def test_rejects_other_browser_origins(self):
+        self.assertEqual(self.request(
+            "/api/status", {"Origin": "https://example.com"}
+        )[0], 403)
+
 
 if __name__ == "__main__":
     unittest.main()
