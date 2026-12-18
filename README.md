@@ -15,7 +15,7 @@ python app.py
 
 Overview opens in your browser. Keep the console window open while using it;
 press Ctrl+C or close the window to stop the server. It listens only on
-`127.0.0.1` using an automatically selected port.
+`127.0.0.1:8765`.
 
 You can also double-click `index.html` in File Explorer to open the dashboard
 layout and use its navigation and settings. Live readings require running
