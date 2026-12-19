@@ -13,6 +13,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExeName}
+SetupIconFile=overview.ico
 OutputDir=installer
 OutputBaseFilename=Overview-Setup
 Compression=lzma

@@ -184,5 +184,20 @@ class AutostartTests(unittest.TestCase):
         self.assertIn("Overview.lnk", script)
 
 
+class TaskbarIconTests(unittest.TestCase):
+    def test_windows_icon_contains_taskbar_sizes(self):
+        icon = (Path(__file__).resolve().parent / "overview.ico").read_bytes()
+        self.assertEqual(icon[:4], b"\x00\x00\x01\x00")
+        count = int.from_bytes(icon[4:6], "little")
+        sizes = set()
+        for index in range(count):
+            entry = 6 + index * 16
+            width = icon[entry] or 256
+            height = icon[entry + 1] or 256
+            sizes.add((width, height))
+        self.assertIn((16, 16), sizes)
+        self.assertIn((32, 32), sizes)
+
+
 if __name__ == "__main__":
     unittest.main()

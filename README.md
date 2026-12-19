@@ -23,7 +23,7 @@ written to `%LOCALAPPDATA%\Overview\desktop.log`.
 1. Commit and push the project to the `main` branch on GitHub:
 
    ```powershell
-   git add .github\workflows\pages.yml .github\workflows\release.yml .gitignore README.md app.js app.py index.html style.css test_app.py dashboard.html desktop.py gpu_adapters.py landing.css requirements-build.txt
+   git add .github\workflows\pages.yml .github\workflows\release.yml .gitignore README.md app.js app.py index.html style.css test_app.py dashboard.html desktop.py gpu_adapters.py landing.css overview.ico requirements-build.txt
    git commit -m "Create Windows desktop app"
    git push origin main
    ```
@@ -52,7 +52,7 @@ On Windows with Python 3.14:
 ```powershell
 python -m pip install -r requirements-build.txt
 python -m unittest -v
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name Overview --add-data "dashboard.html;." --add-data "app.js;." --add-data "style.css;." desktop.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name Overview --icon overview.ico --add-data "overview.ico;." --add-data "dashboard.html;." --add-data "app.js;." --add-data "style.css;." desktop.py
 ```
 
 The installer build is `installer\Overview-Setup.exe` and can be created with

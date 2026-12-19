@@ -10,8 +10,20 @@ import webview
 
 import app
 
+APP_USER_MODEL_ID = "saraelkady-code.Overview"
+
+
+def taskbar_icon():
+    return app.ROOT / "overview.ico"
+
+
+def identify_taskbar_app():
+    """Windows otherwise groups this window under python.exe and shows that icon."""
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+
 
 def main():
+    identify_taskbar_app()
     log_dir = Path(os.environ["LOCALAPPDATA"]) / "Overview"
     log_dir.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
@@ -28,7 +40,12 @@ def main():
             "Overview", f"http://127.0.0.1:{server.server_port}/",
             width=1440, height=920, min_size=(760, 600), background_color="#0b0d12",
         )
-        webview.start(gui="edgechromium")
+        icon = taskbar_icon()
+        if icon.is_file():
+            webview.start(gui="edgechromium", icon=str(icon))
+        else:
+            logging.warning("Taskbar icon missing: %s", icon)
+            webview.start(gui="edgechromium")
     finally:
         monitor.stop_event.set()
         if server_thread.is_alive():
