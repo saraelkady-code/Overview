@@ -1,19 +1,24 @@
 """Overview: a dependency-free Windows monitoring dashboard."""
 
+import argparse
 import ctypes
 from ctypes import wintypes
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from gpu_adapters import enumerate_adapters
 
-ROOT = Path(__file__).resolve().parent
+
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 LOG = logging.getLogger("overview")
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 GITHUB_PAGES_ORIGIN = "https://saraelkady-code.github.io"
@@ -116,23 +121,50 @@ $ErrorActionPreference = 'Stop'
 $engines = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine)
 $groups = @{}
 foreach ($engine in $engines) {
-    if ($engine.Name -match '^(?:pid_\d+_)?(.*)$') {
-        $key = $Matches[1]
-        if (-not $groups.ContainsKey($key)) { $groups[$key] = 0.0 }
-        $groups[$key] += [double]$engine.UtilizationPercentage
+    if ($engine.Name -match '^(?:pid_\d+_)?luid_0x([0-9a-f]{8})_0x([0-9a-f]{8})_phys_(\d+)_eng_(\d+)_engtype_(.+)$') {
+        $adapter = "$($Matches[1].ToUpperInvariant())_$($Matches[2].ToUpperInvariant())"
+        $key = "phys_$($Matches[3])_eng_$($Matches[4])"
+        if (-not $groups.ContainsKey($adapter)) { $groups[$adapter] = @{} }
+        if (-not $groups[$adapter].ContainsKey($key)) {
+            $groups[$adapter][$key] = @{name=$Matches[5]; usage=0.0}
+        }
+        $groups[$adapter][$key].usage += [double]$engine.UtilizationPercentage
     }
 }
-if ($groups.Count -eq 0) { @{usage=$null} | ConvertTo-Json -Compress }
-else { @{usage=($groups.Values | Measure-Object -Maximum).Maximum} | ConvertTo-Json -Compress }
+@{engines=$groups} | ConvertTo-Json -Depth 5 -Compress
 """
+
+DISK_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+$disks = @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_LogicalDisk |
+    Where-Object { $_.Name -match '^[A-Za-z]:$' } |
+    Select-Object Name, PercentDiskTime, DiskReadBytesPerSec, DiskWriteBytesPerSec)
+@{disks=$disks} | ConvertTo-Json -Depth 3 -Compress
+"""
+
+
+def combine_gpu_readings(adapters, engine_data):
+    readings = []
+    for adapter in adapters:
+        engines = []
+        for engine_id, engine in sorted(engine_data.get(adapter["id"], {}).items()):
+            value = engine["usage"]
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                value = None
+            else:
+                value = round(min(100.0, max(0.0, value)), 1)
+            engines.append({"id": engine_id, "name": engine["name"], "usage": value})
+        readings.append({**adapter, "engines": engines})
+    return readings
 
 
 class Monitor:
     def __init__(self):
         self.lock = threading.Lock()
         self.data = {
-            "cpu": None, "gpu": None, "memory": None, "installed_memory": None, "network": None,
-            "drives": [], "hardware": None, "updated": None,
+            "cpu": None, "gpus": None, "memory": None, "installed_memory": None, "network": None,
+            "drives": [], "disk_activity": None, "hardware": None, "updated": None,
             "hardware_error": None, "gpu_error": None,
         }
         self.previous_cpu = None
@@ -145,7 +177,7 @@ class Monitor:
         self.iphlp.FreeMibTable.argtypes = [ctypes.c_void_p]
 
     def start(self):
-        for target in (self.sample_loop, self.hardware_loop, self.gpu_loop):
+        for target in (self.sample_loop, self.hardware_loop, self.gpu_loop, self.disk_loop):
             threading.Thread(target=target, daemon=True).start()
 
     def snapshot(self):
@@ -258,13 +290,29 @@ class Monitor:
     def gpu_loop(self):
         while not self.stop_event.is_set():
             try:
-                value = powershell_json(GPU_SCRIPT, timeout=15).get("usage")
-                if value is not None:
-                    value = round(min(100.0, max(0.0, float(value))), 1)
-                self.update(gpu=value, gpu_error=None)
+                adapters = enumerate_adapters()
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                LOG.warning("GPU adapter enumeration unavailable: %s", exc)
+                self.update(gpus=None, gpu_error="Windows GPU adapter enumeration unavailable")
+                self.stop_event.wait(5)
+                continue
+            try:
+                engine_data = powershell_json(GPU_SCRIPT, timeout=15)["engines"]
+                readings = combine_gpu_readings(adapters, engine_data)
+                self.update(gpus=readings, gpu_error=None)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
                 LOG.warning("GPU performance counter unavailable: %s", exc)
-                self.update(gpu=None, gpu_error="Windows GPU performance counter unavailable")
+                self.update(gpus=combine_gpu_readings(adapters, {}),
+                            gpu_error="Windows GPU performance counter unavailable")
+            self.stop_event.wait(5)
+
+    def disk_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                self.update(disk_activity=powershell_json(DISK_SCRIPT, timeout=15)["disks"])
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+                LOG.warning("Disk activity counters unavailable: %s", exc)
+                self.update(disk_activity=None)
             self.stop_event.wait(5)
 
 
@@ -305,8 +353,13 @@ def make_handler(monitor):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+            elif path == "/monitor-ready.js":
+                content = b"window.overviewMonitorReady = true;"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
             else:
-                files = {"/": ("index.html", "text/html; charset=utf-8"),
+                files = {"/": ("dashboard.html", "text/html; charset=utf-8"),
                          "/style.css": ("style.css", "text/css; charset=utf-8"),
                          "/app.js": ("app.js", "text/javascript; charset=utf-8")}
                 if path not in files:
@@ -334,16 +387,72 @@ def make_handler(monitor):
     return Handler
 
 
-def main():
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+def ps_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def autostart_shortcut():
+    return (Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu"
+            / "Programs" / "Startup" / "Overview.lnk")
+
+
+def install_autostart():
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.exists():
+        raise SystemExit("pythonw.exe was not found next to python.exe.")
+    arguments = f'"{ROOT / "app.py"}" --background'
+    script = (
+        "$shell = New-Object -ComObject WScript.Shell; "
+        f"$link = $shell.CreateShortcut({ps_quote(autostart_shortcut())}); "
+        f"$link.TargetPath = {ps_quote(pythonw)}; "
+        f"$link.Arguments = {ps_quote(arguments)}; "
+        f"$link.WorkingDirectory = {ps_quote(ROOT)}; "
+        "$link.Save()"
+    )
+    subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        check=True, timeout=25, creationflags=CREATE_NO_WINDOW,
+    )
+    print(f"Overview will start hidden when you sign in to Windows:\n{autostart_shortcut()}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Overview Windows monitor.")
+    parser.add_argument("--background", action="store_true",
+                        help="run hidden without opening a browser; logs go to a file")
+    parser.add_argument("--install-autostart", action="store_true",
+                        help="start Overview hidden each time you sign in to Windows")
+    args = parser.parse_args(argv)
     if os.name != "nt":
         raise SystemExit("Overview requires Windows.")
+    if args.install_autostart:
+        install_autostart()
+        return
+    if args.background:
+        # pythonw has no console, so logs must go to a file.
+        log_dir = Path(os.environ.get("LOCALAPPDATA", ROOT)) / "Overview"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s",
+                            filename=log_dir / "overview.log", encoding="utf-8")
+    else:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     monitor = Monitor()
     monitor.start()
-    server = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), make_handler(monitor))
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), make_handler(monitor))
+    except OSError as exc:
+        if not args.background:
+            raise
+        # Another copy is probably already serving the monitor.
+        LOG.error("Could not start Overview on port %s: %s", LOCAL_PORT, exc)
+        monitor.stop_event.set()
+        return
     url = f"http://127.0.0.1:{server.server_port}/"
-    print(f"Overview is running at {url}\nKeep this window open. Press Ctrl+C to stop.")
-    webbrowser.open(url)
+    if args.background:
+        LOG.info("Overview monitor is running at %s", url)
+    else:
+        print(f"Overview is running at {url}\nKeep this window open. Press Ctrl+C to stop.")
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

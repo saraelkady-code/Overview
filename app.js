@@ -3,6 +3,9 @@
 const $ = (id) => document.getElementById(id);
 const unavailable = "Unavailable";
 const samples = [];
+const memorySamples = [];
+const performanceSamples = new Map();
+const gpuSamples = new Map();
 const openedFromFile = window.location.protocol === "file:";
 const isGitHubPages = window.location.origin === "https://saraelkady-code.github.io";
 let gaming = false;
@@ -10,6 +13,9 @@ let fetching = false;
 let localMonitorConnected = false;
 let refreshTimer = null;
 let loopbackPermission = "prompt";
+let gpuAdapters = null;
+let gpuError = null;
+let gpuNavigationKey = null;
 
 function bytes(value, speed = false) {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return unavailable;
@@ -96,7 +102,6 @@ function renderHardware(data) {
   setText("summary-os", os);
   setText("summary-ram", memory);
   setText("cpu-name-short", cpu);
-  setText("gpu-name-short", gpu);
   $("hardware-list").replaceChildren(
     detail("PROCESSOR", cpu, "chip"),
     detail("GRAPHICS", gpu, "monitor", "purple"),
@@ -105,7 +110,7 @@ function renderHardware(data) {
   );
 }
 
-function renderStorage(drives) {
+function renderStorage(drives, diskActivity) {
   const list = $("storage-list");
   const cards = drives.map((drive) => {
     const card = document.createElement("article");
@@ -134,7 +139,15 @@ function renderStorage(drives) {
       item.append(strong);
       stats.append(item);
     }
-    card.append(title, track, stats);
+    const activity = Array.isArray(diskActivity)
+      ? diskActivity.find((disk) => disk.Name?.toUpperCase() === drive.name.slice(0, 2).toUpperCase())
+      : null;
+    const rates = document.createElement("div");
+    rates.className = "storage-activity";
+    rates.textContent = activity
+      ? `READ ${bytes(activity.DiskReadBytesPerSec, true)} · WRITE ${bytes(activity.DiskWriteBytesPerSec, true)}`
+      : "DISK ACTIVITY UNAVAILABLE";
+    card.append(title, track, stats, rates);
     return card;
   });
   if (!cards.length) {
@@ -205,14 +218,167 @@ function renderGraph(value) {
   $("graph-area").setAttribute("d", continuous ? `${path} L400 72 L${start} 72 Z` : "");
 }
 
+function renderMemoryGraph(value) {
+  const valid = typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+  memorySamples.push(valid ? value : null);
+  if (memorySamples.length > 40) memorySamples.shift();
+  let path = "";
+  let drawing = false;
+  memorySamples.forEach((sample, index) => {
+    if (sample === null) { drawing = false; return; }
+    const x = 400 - (memorySamples.length - 1 - index) * 400 / 39;
+    const y = 78 - sample * 0.76;
+    path += `${drawing ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)} `;
+    drawing = true;
+  });
+  $("memory-history-line").setAttribute("d", path);
+}
+
+function recordSample(samplesById, id, value) {
+  const history = samplesById.get(id) || [];
+  const valid = typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+  history.push(valid ? value : null);
+  if (history.length > 40) history.shift();
+  samplesById.set(id, history);
+  return history;
+}
+
+function historyCard(nameText, labelText, valueNumber, history, captionText) {
+    const valid = typeof valueNumber === "number" && Number.isFinite(valueNumber)
+      && valueNumber >= 0 && valueNumber <= 100;
+    const card = document.createElement("article");
+    card.className = "card history-card";
+    const header = document.createElement("div");
+    header.className = "history-header";
+    const title = document.createElement("div");
+    const label = document.createElement("span");
+    label.className = "card-kicker";
+    label.textContent = labelText;
+    const name = document.createElement("h3");
+    name.textContent = nameText;
+    title.append(label, name);
+    const value = document.createElement("strong");
+    value.textContent = valid ? `${Math.round(valueNumber)}%` : "Unavailable";
+    header.append(title, value);
+
+    const graph = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    graph.setAttribute("viewBox", "0 0 400 80");
+    graph.setAttribute("preserveAspectRatio", "none");
+    graph.setAttribute("aria-label", `${nameText} utilization history`);
+    const grid = document.createElementNS(graph.namespaceURI, "path");
+    grid.setAttribute("d", "M0 1H400M0 40H400M0 79H400");
+    grid.setAttribute("class", "graph-grid");
+    const line = document.createElementNS(graph.namespaceURI, "path");
+    let path = "";
+    let drawing = false;
+    history.forEach((sample, index) => {
+      if (sample === null) { drawing = false; return; }
+      const x = 400 - (history.length - 1 - index) * 400 / 39;
+      const y = 78 - sample * 0.76;
+      path += `${drawing ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)} `;
+      drawing = true;
+    });
+    line.setAttribute("d", path);
+    line.setAttribute("class", "history-line");
+    line.setAttribute("vector-effect", "non-scaling-stroke");
+    graph.append(grid, line);
+    const caption = document.createElement("div");
+    caption.className = "history-caption";
+    caption.textContent = captionText;
+    card.append(header, graph, caption);
+    return card;
+}
+
+function renderPerformanceHistory(cpu) {
+  const history = recordSample(performanceSamples, "cpu", cpu);
+  $("performance-history").replaceChildren(
+    historyCard("CPU", "PROCESSOR", cpu, history, "TOTAL CPU UTILIZATION")
+  );
+}
+
+function renderSelectedGpu() {
+  const id = location.hash.slice(1).replace(/^gpu-/, "");
+  const index = gpuAdapters ? gpuAdapters.findIndex((gpu) => gpu.id === id) : -1;
+  const gpu = index >= 0 ? gpuAdapters[index] : null;
+  $("gpu-page-title").textContent = gpu ? `GPU ${index}` : "GPU";
+  $("gpu-page-name").textContent = gpu ? gpu.name : (gpuError || "Graphics adapter unavailable.");
+  const engines = gpu?.engines || [];
+  const cards = engines.map((engine) => {
+    const history = gpuSamples.get(`${gpu.id}/${engine.id}`) || [];
+    const engineLabel = engine.id.replace(/^phys_(\d+)_eng_(\d+)$/, "PHYSICAL $1 · ENGINE $2").toUpperCase();
+    return historyCard(engine.name, engineLabel, engine.usage, history, "ENGINE UTILIZATION · UPDATED EVERY 5 SEC");
+  });
+  $("gpu-engine-history").replaceChildren(...cards);
+  $("gpu-detail-note").textContent = engines.length ? "" :
+    (gpuError || "No engine readings are available for this adapter. Windows or its driver may not provide them.");
+}
+
+function renderGpus(gpus, error = null) {
+  gpuError = error;
+  if (Array.isArray(gpus)) {
+    gpuAdapters = gpus;
+  } else if (error && gpuAdapters) {
+    gpuAdapters = gpuAdapters.map((gpu) => ({ ...gpu, engines: [] }));
+  }
+
+  const adapters = gpuAdapters || [];
+  const active = new Set();
+  adapters.forEach((gpu) => {
+    (gpu.engines || []).forEach((engine) => {
+      const key = `${gpu.id}/${engine.id}`;
+      active.add(key);
+      recordSample(gpuSamples, key, engine.usage);
+    });
+  });
+  for (const key of gpuSamples.keys()) {
+    if (!active.has(key)) gpuSamples.delete(key);
+  }
+
+  const navigationKey = JSON.stringify(adapters.map((gpu) => [gpu.id, gpu.name]));
+  if (navigationKey !== gpuNavigationKey) {
+    gpuNavigationKey = navigationKey;
+    const links = adapters.map((gpu, index) => {
+      const link = document.createElement("a");
+      link.href = `#gpu-${gpu.id}`;
+      link.className = "nav-link gpu-nav-link";
+      link.dataset.page = `gpu-${gpu.id}`;
+      link.title = gpu.name;
+      link.append(icon("chip"), document.createTextNode(`GPU ${index}`));
+      return link;
+    });
+    $("gpu-navigation").replaceChildren(...links);
+    const summary = adapters.map((gpu, index) => {
+      const link = document.createElement("a");
+      link.className = "gpu-summary-link";
+      link.href = `#gpu-${gpu.id}`;
+      const label = document.createElement("strong");
+      label.textContent = `GPU ${index}`;
+      const name = document.createElement("span");
+      name.textContent = gpu.name;
+      link.append(label, name);
+      return link;
+    });
+    $("gpu-summary").replaceChildren(...summary);
+    updateActiveNavigation();
+  }
+  $("gpu-count").textContent = error && !Array.isArray(gpus) ? "UNAVAILABLE" : gpuAdapters === null
+    ? (error ? "UNAVAILABLE" : "DETECTING")
+    : `${adapters.length} ${adapters.length === 1 ? "ADAPTER" : "ADAPTERS"}`;
+  if (!adapters.length) {
+    $("gpu-summary").textContent = error || (gpuAdapters === null
+      ? "Detecting graphics adapters..." : "No graphics adapters detected.");
+  }
+  renderSelectedGpu();
+}
+
 function render(data) {
   setGauge("cpu", data.cpu);
-  setGauge("gpu", data.gpu);
   const ram = data.memory;
   $("ram-percent").textContent = ram && typeof ram.percent === "number" ? `${ram.percent}%` : "—";
   $("ram-bar").style.width = `${ram ? Math.max(0, Math.min(100, ram.percent)) : 0}%`;
   $("ram-used").textContent = ram ? `${bytes(ram.used)} used` : unavailable;
   $("ram-total").textContent = ram ? `${bytes(ram.total)} total` : "—";
+  renderMemoryGraph(ram?.percent);
   const network = data.network;
   setSpeed("download-speed", network?.download);
   setSpeed("upload-speed", network?.upload);
@@ -221,8 +387,18 @@ function render(data) {
   status.classList.toggle("offline", !network?.connected);
   renderGraph(network?.download);
   renderHardware(data);
-  renderStorage(data.drives || []);
+  const drives = data.drives || [];
+  renderStorage(drives, data.disk_activity);
+  const measuredDrives = drives.filter((drive) => typeof drive.used === "number" && typeof drive.total === "number");
+  const used = measuredDrives.reduce((sum, drive) => sum + drive.used, 0);
+  const total = measuredDrives.reduce((sum, drive) => sum + drive.total, 0);
+  $("storage-used").textContent = measuredDrives.length ? bytes(used) : "—";
+  $("storage-summary").textContent = measuredDrives.length
+    ? `OF ${bytes(total).toUpperCase()} · ${measuredDrives.length} ${measuredDrives.length === 1 ? "DRIVE" : "DRIVES"}`
+    : "DRIVE DATA UNAVAILABLE";
   renderDevices(data.hardware);
+  renderPerformanceHistory(data.cpu);
+  renderGpus(data.gpus, data.gpu_error);
   $("sidebar-status").textContent = data.updated ? "Monitoring live" : "Waiting for data";
 }
 
@@ -256,7 +432,6 @@ async function refresh(connecting = false) {
     $("network-status").classList.add("offline");
     // Do not leave stale readings looking live when the local server is down.
     setGauge("cpu", null);
-    setGauge("gpu", null);
     setSpeed("download-speed", null);
     setSpeed("upload-speed", null);
     $("ram-percent").textContent = "—";
@@ -264,6 +439,11 @@ async function refresh(connecting = false) {
     $("ram-total").textContent = "—";
     $("ram-bar").style.width = "0%";
     renderGraph(null);
+    renderMemoryGraph(null);
+    $("storage-used").textContent = "—";
+    $("storage-summary").textContent = "DRIVE DATA UNAVAILABLE";
+    renderPerformanceHistory(null);
+    renderGpus(null, "Connection lost. GPU readings are unavailable.");
     if (isGitHubPages) {
       localMonitorConnected = false;
       $("github-monitor-notice").hidden = false;
@@ -320,13 +500,31 @@ function showFileModeNotice() {
   if (!openedFromFile) return;
   render({ cpu: null, gpu: null, memory: null, network: null, hardware: null, installed_memory: null, drives: [] });
   $("local-file-notice").hidden = false;
-  $("refresh-label").textContent = "LOCAL FILE · NO AUTO-REFRESH";
+  $("refresh-label").textContent = "WAITING FOR LOCAL MONITOR";
   $("performance-status").textContent = "NO LIVE DATA";
-  $("sidebar-status").textContent = "Open app.py for live data";
+  $("sidebar-status").textContent = "Waiting for local monitor";
   $("live-indicator").replaceChildren(document.createElement("i"), document.createTextNode(" LOCAL FILE · NO LIVE DATA"));
   $("live-indicator").classList.add("offline");
   $("network-status").replaceChildren(document.createElement("i"), document.createTextNode("LOCAL FILE"));
   $("network-status").classList.add("offline");
+}
+
+function findLocalMonitor() {
+  const script = document.createElement("script");
+  script.src = "http://127.0.0.1:8765/monitor-ready.js";
+  script.onload = () => {
+    script.remove();
+    if (window.overviewMonitorReady === true) {
+      window.location.replace(`http://127.0.0.1:8765/${window.location.hash}`);
+    } else {
+      setTimeout(findLocalMonitor, 5000);
+    }
+  };
+  script.onerror = () => {
+    script.remove();
+    setTimeout(findLocalMonitor, 5000);
+  };
+  document.head.append(script);
 }
 
 function showGitHubPagesNotice() {
@@ -340,17 +538,24 @@ function showGitHubPagesNotice() {
   $("refresh-label").textContent = "YOUR PC · LIVE READINGS";
 }
 
-function navigate() {
+function updateActiveNavigation() {
   const requested = location.hash.slice(1) || "overview";
-  const page = ["overview", "hardware", "devices", "settings"].includes(requested) ? requested : "overview";
-  document.querySelectorAll(".page").forEach((section) => { section.hidden = section.id !== `page-${page}`; });
   document.querySelectorAll(".nav-link").forEach((link) => {
-    const active = link.dataset.page === page;
+    const active = link.dataset.page === requested;
     link.classList.toggle("active", active);
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
+}
+
+function navigate() {
+  const requested = location.hash.slice(1) || "overview";
+  const isGpu = /^gpu-[0-9A-F]{8}_[0-9A-F]{8}$/.test(requested);
+  const page = isGpu ? "gpu" : (["overview", "hardware", "devices", "settings"].includes(requested) ? requested : "overview");
+  document.querySelectorAll(".page").forEach((section) => { section.hidden = section.id !== `page-${page}`; });
+  updateActiveNavigation();
   $("breadcrumb").textContent = page.toUpperCase();
+  if (isGpu) renderSelectedGpu();
   window.scrollTo(0, 0);
 }
 
@@ -378,6 +583,7 @@ if (isGitHubPages) {
   checkLoopbackPermission();
 } else if (openedFromFile) {
   showFileModeNotice();
+  findLocalMonitor();
 } else {
   refresh();
   setInterval(refresh, 2000);
