@@ -24,8 +24,14 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed
           --name Overview --add-data "dashboard.html;." --add-data "app.js;."
           --add-data "style.css;." desktop.py
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress --yes
+      - name: Build Windows installer
+        run: >
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          installer.iss
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Overview.exe
+          files: installer/Overview-Setup.exe
           generate_release_notes: true

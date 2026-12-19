@@ -7,7 +7,7 @@ to install Python or configure a browser.
 
 ## Download and run
 
-Download `Overview.exe` from the project's
+Download `Overview-Setup.exe` from the project's
 [latest release](https://github.com/saraelkady-code/Overview/releases/latest)
 and open it on Windows 10 or later. The Microsoft Edge WebView2 Runtime must
 be installed; it is included with most current Windows installations.
@@ -38,7 +38,8 @@ written to `%LOCALAPPDATA%\Overview\desktop.log`.
    ```
 
    The Windows release workflow tests the project, builds `Overview.exe`,
-   and attaches it to a GitHub Release. Wait for the workflow to succeed.
+   packages it with Inno Setup, and attaches `Overview-Setup.exe` to a
+   GitHub Release. Wait for the workflow to succeed.
    The website's download button points to the latest published release, so
    it will not work until a release with that asset exists.
 3. Share the published GitHub Pages URL. Search engine listing is separate
@@ -54,7 +55,8 @@ python -m unittest -v
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name Overview --add-data "dashboard.html;." --add-data "app.js;." --add-data "style.css;." desktop.py
 ```
 
-The result is `dist\Overview.exe`. To run directly from source after
+The installer build is `installer\Overview-Setup.exe` and can be created with
+Inno Setup's `ISCC.exe installer.iss`. To run directly from source after
 installing the dependencies, run `python desktop.py`.
 
 ## Measurements
